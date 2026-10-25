@@ -28,6 +28,19 @@ export function ProductDetailModal({
   const [isAdded, setIsAdded] = useState(false);
   const [imageError, setImageError] = useState(false);
 
+  const displayImages = React.useMemo(() => {
+    if (!images || images.length === 0) return [];
+    const copy = [...images];
+    copy.sort((a, b) => {
+      const aPrimary = Boolean(a.is_primary);
+      const bPrimary = Boolean(b.is_primary);
+      if (aPrimary && !bPrimary) return -1;
+      if (!aPrimary && bPrimary) return 1;
+      return a.position - b.position;
+    });
+    return copy;
+  }, [images]);
+
   // Reset state when opening a new product
   useEffect(() => {
     if (product) {
@@ -95,10 +108,10 @@ export function ProductDetailModal({
           <div className="md:col-span-5 p-6 bg-gradient-to-b from-rose-50/50 to-white flex flex-col justify-between border-b md:border-b-0 md:border-r border-rose-100">
             <div className="space-y-4">
               {/* Main Visual: Real photo if available, fallback to ProductVisual */}
-              {images.length > 0 && !imageError ? (
+              {displayImages.length > 0 && !imageError ? (
                 <div className="relative aspect-square w-full rounded-2xl overflow-hidden border border-rose-200/80 shadow-xs bg-rose-50/30">
                   <Image
-                    src={images[activeImageIndex]?.public_url || images[0].public_url}
+                    src={displayImages[activeImageIndex]?.public_url || displayImages[0].public_url}
                     alt={product.name}
                     fill
                     className="object-cover"
@@ -107,7 +120,9 @@ export function ProductDetailModal({
                   />
                   <span className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-white/90 text-plum shadow-2xs border border-rose-100 flex items-center gap-1">
                     <Camera className="w-3 h-3 text-primary" />
-                    <span>Foto Real #{activeImageIndex + 1}</span>
+                    <span>
+                      {activeImageIndex === 0 ? "Foto Principal" : `Foto #${activeImageIndex + 1}`}
+                    </span>
                   </span>
                 </div>
               ) : (
@@ -122,13 +137,13 @@ export function ProductDetailModal({
               )}
 
               {/* Gallery Thumbnails: If uploaded images exist, switch between them */}
-              {images.length > 1 ? (
+              {displayImages.length > 1 ? (
                 <div className="space-y-2 pt-1">
                   <span className="text-[11px] font-bold text-plum/70 uppercase tracking-wider">
-                    Galería de fotografías ({images.length})
+                    Galería de fotografías ({displayImages.length})
                   </span>
                   <div className="grid grid-cols-4 gap-2">
-                    {images.map((img, idx) => (
+                    {displayImages.map((img, idx) => (
                       <button
                         key={img.id}
                         type="button"
@@ -150,7 +165,7 @@ export function ProductDetailModal({
                     ))}
                   </div>
                 </div>
-              ) : product.galleryImages.length > 0 && images.length === 0 ? (
+              ) : product.galleryImages.length > 0 && displayImages.length === 0 ? (
                 <div className="space-y-2 pt-2">
                   <span className="text-[11px] font-bold text-plum/70 uppercase tracking-wider">
                     Vistas y detalles del producto

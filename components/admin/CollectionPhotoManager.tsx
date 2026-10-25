@@ -1,12 +1,13 @@
 "use client";
 
-import React, { useState, useRef } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import Image from "next/image";
 import { CatalogProduct } from "@/lib/data/catalog";
 import {
   CollectionImageRecord,
   uploadCollectionImage,
   deleteCollectionImage,
+  setCollectionPrimaryImage,
 } from "@/app/actions/admin-images";
 import {
   UploadCloud,
@@ -17,6 +18,10 @@ import {
   FileImage,
   Sparkles,
   Info,
+  Star,
+  RefreshCw,
+  Plus,
+  Layers,
 } from "lucide-react";
 import { MAX_IMAGES_PER_COLLECTION } from "@/lib/validations/imageUpload";
 
@@ -26,117 +31,353 @@ interface CollectionPhotoManagerProps {
   onImagesUpdated: (newImages: CollectionImageRecord[]) => void;
 }
 
+interface QueueItem {
+  id: string;
+  file: File;
+  previewUrl: string | null;
+  isHeic: boolean;
+  status: "pending" | "uploading" | "success" | "error";
+  progress: number;
+  errorMessage?: string;
+  uploadedRecord?: CollectionImageRecord;
+}
+
+const CONCURRENT_UPLOAD_LIMIT = 2;
+
 export function CollectionPhotoManager({
   product,
   initialImages,
   onImagesUpdated,
 }: CollectionPhotoManagerProps) {
   const [images, setImages] = useState<CollectionImageRecord[]>(initialImages);
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [isUploading, setIsUploading] = useState(false);
-  const [uploadError, setUploadError] = useState<string | null>(null);
-  const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
+  const [queue, setQueue] = useState<QueueItem[]>([]);
+  const [isProcessingQueue, setIsProcessingQueue] = useState(false);
+  const [uploadFeedback, setUploadFeedback] = useState<{
+    type: "success" | "error" | "info";
+    message: string;
+  } | null>(null);
 
-  // Deletion modal state
+  // Estados para acción de foto principal
+  const [settingPrimaryId, setSettingPrimaryId] = useState<string | null>(null);
+
+  // Estados para modal de eliminación
   const [imageToDelete, setImageToDelete] = useState<CollectionImageRecord | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const currentCount = images.length;
-  const isQuotaFull = currentCount >= MAX_IMAGES_PER_COLLECTION;
-  const availableSlots = Math.max(0, MAX_IMAGES_PER_COLLECTION - currentCount);
+  // Sincronizar estado cuando cambia la colección seleccionada
+  useEffect(() => {
+    setImages(initialImages);
+    setQueue([]);
+    setUploadFeedback(null);
+  }, [product.id, initialImages]);
 
-  // Handle file selection and preview
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setUploadError(null);
-    setUploadSuccess(null);
+  const currentSavedCount = images.length;
+  const pendingCount = queue.filter((item) => item.status === "pending").length;
+  const totalOccupied = currentSavedCount + pendingCount;
+  const availableSlots = Math.max(0, MAX_IMAGES_PER_COLLECTION - currentSavedCount);
+  const isQuotaFull = currentSavedCount >= MAX_IMAGES_PER_COLLECTION;
 
-    const file = e.target.files?.[0];
-    if (!file) {
-      setSelectedFile(null);
-      setPreviewUrl(null);
+  // Limpiar Object URLs creados al desmontar
+  useEffect(() => {
+    return () => {
+      queue.forEach((item) => {
+        if (item.previewUrl) {
+          URL.revokeObjectURL(item.previewUrl);
+        }
+      });
+    };
+  }, [queue]);
+
+  /**
+   * Manejo acumulativo de selección múltiple de archivos
+   */
+  const handleFilesSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setUploadFeedback(null);
+    const selectedFiles = Array.from(e.target.files || []);
+
+    if (selectedFiles.length === 0) return;
+
+    if (availableSlots <= 0) {
+      setUploadFeedback({
+        type: "error",
+        message: `Límite alcanzado: La colección ya tiene el cupo máximo de 10 fotografías. Elimina alguna para subir nuevas.`,
+      });
+      if (fileInputRef.current) fileInputRef.current.value = "";
       return;
     }
 
-    // Client-side quick checks
-    const validExts = [".jpg", ".jpeg", ".png", ".webp"];
-    const isExtValid = validExts.some((ext) => file.name.toLowerCase().endsWith(ext));
+    const currentPending = queue.filter((q) => q.status === "pending").length;
+    const remainingSlots = Math.max(0, availableSlots - currentPending);
 
-    if (!isExtValid) {
-      setUploadError("Formato no permitido. Solo se aceptan archivos JPG, PNG o WebP.");
-      setSelectedFile(null);
-      setPreviewUrl(null);
+    if (remainingSlots <= 0) {
+      setUploadFeedback({
+        type: "error",
+        message: `Ya tienes ${currentPending} fotos pendientes de subir que completan los 10 cupos disponibles.`,
+      });
+      if (fileInputRef.current) fileInputRef.current.value = "";
       return;
     }
 
-    if (file.size > 5 * 1024 * 1024) {
-      setUploadError("El archivo supera el tamaño máximo permitido de 5 MB.");
-      setSelectedFile(null);
-      setPreviewUrl(null);
-      return;
+    let filesToAdd = selectedFiles;
+    if (selectedFiles.length > remainingSlots) {
+      filesToAdd = selectedFiles.slice(0, remainingSlots);
+      setUploadFeedback({
+        type: "info",
+        message: `Solo se pudieron agregar ${remainingSlots} de los ${selectedFiles.length} archivos seleccionados para no superar el límite de 10 fotos.`,
+      });
     }
 
-    setSelectedFile(file);
-    const objectUrl = URL.createObjectURL(file);
-    setPreviewUrl(objectUrl);
-  };
+    const validExtensions = [".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"];
+    const newItems: QueueItem[] = [];
 
-  const handleCancelPreview = () => {
-    setSelectedFile(null);
-    if (previewUrl) {
-      URL.revokeObjectURL(previewUrl);
-      setPreviewUrl(null);
+    for (const file of filesToAdd) {
+      const lowerName = file.name.toLowerCase();
+      const hasValidExt = validExtensions.some((ext) => lowerName.endsWith(ext));
+
+      if (!hasValidExt) {
+        setUploadFeedback({
+          type: "error",
+          message: `El archivo "${file.name}" fue omitido porque su formato no es compatible. Se aceptan JPG, PNG, WebP o HEIC/HEIF.`,
+        });
+        continue;
+      }
+
+      if (file.size > 5 * 1024 * 1024) {
+        const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+        setUploadFeedback({
+          type: "error",
+          message: `El archivo "${file.name}" supera el tamaño de 5 MB (${sizeMb} MB) y fue omitido.`,
+        });
+        continue;
+      }
+
+      const isHeic = lowerName.endsWith(".heic") || lowerName.endsWith(".heif");
+      const previewUrl = isHeic ? null : URL.createObjectURL(file);
+
+      newItems.push({
+        id: crypto.randomUUID(),
+        file,
+        previewUrl,
+        isHeic,
+        status: "pending",
+        progress: 0,
+      });
     }
+
+    if (newItems.length > 0) {
+      setQueue((prev) => [...prev, ...newItems]);
+    }
+
+    // Resetear el input para permitir volver a seleccionar los mismos archivos si se desea
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
     }
-    setUploadError(null);
   };
 
-  const handleConfirmUpload = async () => {
-    if (!selectedFile) return;
+  /**
+   * Quitar un archivo individual de la cola
+   */
+  const handleRemoveFromQueue = (itemId: string) => {
+    setQueue((prev) => {
+      const item = prev.find((i) => i.id === itemId);
+      if (item?.previewUrl) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
+      return prev.filter((i) => i.id !== itemId);
+    });
+  };
 
-    if (isQuotaFull) {
-      setUploadError(
-        `Límite alcanzado: Esta colección ya cuenta con 10 fotografías. Elimina una para subir una nueva.`
-      );
-      return;
-    }
+  /**
+   * Limpiar todos los archivos completados de la cola
+   */
+  const handleClearCompleted = () => {
+    setQueue((prev) => prev.filter((item) => item.status !== "success"));
+  };
 
-    setIsUploading(true);
-    setUploadError(null);
-    setUploadSuccess(null);
+  /**
+   * Subir un archivo individual de la cola
+   */
+  const uploadSingleItem = async (item: QueueItem): Promise<boolean> => {
+    setQueue((prev) =>
+      prev.map((i) => (i.id === item.id ? { ...i, status: "uploading", progress: 40 } : i))
+    );
 
     try {
       const formData = new FormData();
-      formData.append("file", selectedFile);
+      formData.append("file", item.file);
       formData.append("collectionId", product.id);
 
       const result = await uploadCollectionImage(formData);
 
       if (!result.success || !result.data) {
-        setUploadError(result.error || "Ocurrió un error al subir la fotografía.");
-        setIsUploading(false);
-        return;
+        setQueue((prev) =>
+          prev.map((i) =>
+            i.id === item.id
+              ? {
+                  ...i,
+                  status: "error",
+                  progress: 0,
+                  errorMessage: result.error || "Error al subir fotografía",
+                }
+              : i
+          )
+        );
+        return false;
       }
 
-      const updated = [...images, result.data];
-      setImages(updated);
-      onImagesUpdated(updated);
+      const newRecord = result.data;
+      setQueue((prev) =>
+        prev.map((i) =>
+          i.id === item.id
+            ? { ...i, status: "success", progress: 100, uploadedRecord: newRecord }
+            : i
+        )
+      );
 
-      setUploadSuccess(`¡Fotografía "${selectedFile.name}" subida exitosamente!`);
-      handleCancelPreview();
+      // Actualizar la lista en vivo de imágenes guardadas
+      setImages((prev) => {
+        const nextList = [...prev, newRecord];
+        // Mantener orden con is_primary al inicio
+        nextList.sort((a, b) => {
+          const aPrimary = Boolean(a.is_primary);
+          const bPrimary = Boolean(b.is_primary);
+          if (aPrimary && !bPrimary) return -1;
+          if (!aPrimary && bPrimary) return 1;
+          return a.position - b.position;
+        });
+        onImagesUpdated(nextList);
+        return nextList;
+      });
+
+      return true;
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Error inesperado al cargar fotografía.";
-      setUploadError(msg);
-    } finally {
-      setIsUploading(false);
+      const msg = err instanceof Error ? err.message : "Error inesperado de red o servidor";
+      setQueue((prev) =>
+        prev.map((i) =>
+          i.id === item.id ? { ...i, status: "error", progress: 0, errorMessage: msg } : i
+        )
+      );
+      return false;
     }
   };
 
+  /**
+   * Procesar toda la cola con concurrencia controlada (pool de 2)
+   */
+  const handleUploadQueue = async () => {
+    const pendingItems = queue.filter(
+      (item) => item.status === "pending" || item.status === "error"
+    );
+    if (pendingItems.length === 0) return;
+
+    setIsProcessingQueue(true);
+    setUploadFeedback(null);
+
+    let successCount = 0;
+    let errorCount = 0;
+
+    // Procesar con pool de concurrencia
+    const pool = new Set<Promise<void>>();
+
+    for (const item of pendingItems) {
+      const task = (async () => {
+        const ok = await uploadSingleItem(item);
+        if (ok) successCount++;
+        else errorCount++;
+      })();
+
+      pool.add(task);
+      task.finally(() => pool.delete(task));
+
+      if (pool.size >= CONCURRENT_UPLOAD_LIMIT) {
+        await Promise.race(pool);
+      }
+    }
+
+    await Promise.all(pool);
+    setIsProcessingQueue(false);
+
+    if (errorCount === 0) {
+      setUploadFeedback({
+        type: "success",
+        message: `¡Todas las ${successCount} fotografías fueron subidas y almacenadas exitosamente!`,
+      });
+    } else {
+      setUploadFeedback({
+        type: "error",
+        message: `${successCount} fotos subidas exitosamente. ${errorCount} ${
+          errorCount === 1 ? "foto tuvo un error" : "fotos tuvieron errores"
+        }. Puedes reintentarlas individualmente.`,
+      });
+    }
+  };
+
+  /**
+   * Reintentar un archivo con error
+   */
+  const handleRetryItem = async (item: QueueItem) => {
+    setUploadFeedback(null);
+    await uploadSingleItem(item);
+  };
+
+  /**
+   * Establecer una fotografía como la principal de la colección
+   */
+  const handleSetPrimary = async (targetImage: CollectionImageRecord) => {
+    if (targetImage.is_primary) return;
+
+    setSettingPrimaryId(targetImage.id);
+    setUploadFeedback(null);
+
+    try {
+      const result = await setCollectionPrimaryImage(product.id, targetImage.id);
+
+      if (!result.success) {
+        setUploadFeedback({
+          type: "error",
+          message: result.error || "No fue posible actualizar la fotografía principal.",
+        });
+        setSettingPrimaryId(null);
+        return;
+      }
+
+      // Actualizar estado local reactivo
+      const updatedList = images.map((img) => ({
+        ...img,
+        is_primary: img.id === targetImage.id,
+      }));
+
+      // Reordenar para que la principal quede en el índice 0
+      updatedList.sort((a, b) => {
+        const aPrimary = Boolean(a.is_primary);
+        const bPrimary = Boolean(b.is_primary);
+        if (aPrimary && !bPrimary) return -1;
+        if (!aPrimary && bPrimary) return 1;
+        return a.position - b.position;
+      });
+
+      setImages(updatedList);
+      onImagesUpdated(updatedList);
+
+      setUploadFeedback({
+        type: "success",
+        message: `Fotografía "${targetImage.file_name}" establecida como portada principal del catálogo.`,
+      });
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : "Error inesperado al asignar foto principal.";
+      setUploadFeedback({ type: "error", message: msg });
+    } finally {
+      setSettingPrimaryId(null);
+    }
+  };
+
+  /**
+   * Confirmar eliminación de fotografía
+   */
   const handleConfirmDelete = async () => {
     if (!imageToDelete) return;
 
@@ -144,6 +385,7 @@ export function CollectionPhotoManager({
     setDeleteError(null);
 
     try {
+      const wasPrimary = Boolean(imageToDelete.is_primary);
       const result = await deleteCollectionImage(imageToDelete.id, imageToDelete.storage_path);
 
       if (!result.success) {
@@ -152,13 +394,30 @@ export function CollectionPhotoManager({
         return;
       }
 
-      const filtered = images.filter((img) => img.id !== imageToDelete.id);
-      setImages(filtered);
-      onImagesUpdated(filtered);
+      // Filtrar la imagen eliminada
+      let remaining = images.filter((img) => img.id !== imageToDelete.id);
+
+      // Si era la principal y quedan imágenes, la primera restante asume el rol principal
+      if (wasPrimary && remaining.length > 0) {
+        remaining = remaining.map((img, idx) => ({
+          ...img,
+          is_primary: idx === 0,
+        }));
+      }
+
+      setImages(remaining);
+      onImagesUpdated(remaining);
       setImageToDelete(null);
-      setUploadSuccess("Fotografía eliminada con éxito de Supabase Storage.");
+
+      setUploadFeedback({
+        type: "success",
+        message:
+          wasPrimary && remaining.length > 0
+            ? `Fotografía eliminada. La siguiente foto de la colección fue promovida a portada principal.`
+            : `Fotografía eliminada exitosamente.`,
+      });
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Error al eliminar.";
+      const msg = err instanceof Error ? err.message : "Error al eliminar fotografía.";
       setDeleteError(msg);
     } finally {
       setIsDeleting(false);
@@ -167,7 +426,7 @@ export function CollectionPhotoManager({
 
   return (
     <div className="space-y-8">
-      {/* Top Collection Summary & Quota Bar */}
+      {/* Resumen de Colección & Barra de Cupo */}
       <div className="bg-white rounded-3xl p-6 sm:p-7 border border-rose-100 shadow-xs space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-rose-100">
           <div>
@@ -185,7 +444,7 @@ export function CollectionPhotoManager({
             </p>
           </div>
 
-          {/* Quota Badge Indicator */}
+          {/* Indicador de Cupos */}
           <div className="flex flex-col items-start sm:items-end">
             <div className="flex items-center gap-2">
               <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
@@ -195,12 +454,12 @@ export function CollectionPhotoManager({
                 className={`text-sm font-black px-3 py-1 rounded-full ${
                   isQuotaFull
                     ? "bg-rose-100 text-rose-800 border border-rose-300"
-                    : currentCount >= 8
+                    : currentSavedCount >= 8
                       ? "bg-amber-100 text-amber-800 border border-amber-300"
                       : "bg-emerald-100 text-emerald-800 border border-emerald-300"
                 }`}
               >
-                {currentCount} / {MAX_IMAGES_PER_COLLECTION} utilizadas
+                {currentSavedCount} / {MAX_IMAGES_PER_COLLECTION} guardadas
               </span>
             </div>
             <span className="text-[11px] text-muted-foreground mt-1">
@@ -211,14 +470,18 @@ export function CollectionPhotoManager({
           </div>
         </div>
 
-        {/* Visual Progress Bar */}
+        {/* Barra de Progreso Visual del Cupo */}
         <div className="space-y-1.5">
           <div className="w-full h-3 rounded-full bg-rose-50 border border-rose-100 overflow-hidden flex">
             <div
               className={`h-full transition-all duration-300 ${
-                isQuotaFull ? "bg-primary" : currentCount >= 8 ? "bg-amber-500" : "bg-emerald-500"
+                isQuotaFull
+                  ? "bg-primary"
+                  : currentSavedCount >= 8
+                    ? "bg-amber-500"
+                    : "bg-emerald-500"
               }`}
-              style={{ width: `${(currentCount / MAX_IMAGES_PER_COLLECTION) * 100}%` }}
+              style={{ width: `${(currentSavedCount / MAX_IMAGES_PER_COLLECTION) * 100}%` }}
             />
           </div>
           <div className="flex justify-between text-[10px] text-muted-foreground px-1">
@@ -229,150 +492,258 @@ export function CollectionPhotoManager({
         </div>
       </div>
 
-      {/* Upload Zone */}
-      <div className="bg-white rounded-3xl p-6 sm:p-7 border border-rose-100 shadow-xs space-y-5">
-        <div className="flex items-center justify-between">
+      {/* Zona de Subida Múltiple y Cola */}
+      <div className="bg-white rounded-3xl p-6 sm:p-7 border border-rose-100 shadow-xs space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2">
           <div className="flex items-center gap-2">
             <UploadCloud className="w-5 h-5 text-primary" />
-            <h3 className="text-base font-bold text-plum">Subir Nueva Fotografía</h3>
+            <h3 className="text-base font-bold text-plum">Carga de Fotografías</h3>
           </div>
           <span className="text-xs text-muted-foreground">
-            Formatos: JPG, PNG, WebP (máx. 5 MB)
+            Acepta: JPG, PNG, WebP y <strong>HEIC / HEIF</strong> (iPhone/Android, máx. 5 MB)
           </span>
         </div>
 
-        {/* Upload Alerts */}
-        {uploadError && (
-          <div className="p-4 rounded-2xl bg-destructive/10 border border-destructive/20 text-destructive text-xs flex items-start gap-2.5">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{uploadError}</span>
+        {/* Alertas de Notificación */}
+        {uploadFeedback && (
+          <div
+            className={`p-4 rounded-2xl text-xs flex items-start gap-2.5 animate-in fade-in duration-200 ${
+              uploadFeedback.type === "success"
+                ? "bg-emerald-50 border border-emerald-200 text-emerald-800"
+                : uploadFeedback.type === "error"
+                  ? "bg-destructive/10 border border-destructive/20 text-destructive"
+                  : "bg-blue-50 border border-blue-200 text-blue-800"
+            }`}
+          >
+            {uploadFeedback.type === "success" ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+            ) : uploadFeedback.type === "error" ? (
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-destructive" />
+            ) : (
+              <Info className="w-4 h-4 shrink-0 mt-0.5 text-blue-600" />
+            )}
+            <span className="leading-relaxed">{uploadFeedback.message}</span>
           </div>
         )}
 
-        {uploadSuccess && (
-          <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-start gap-2.5">
-            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
-            <span>{uploadSuccess}</span>
-          </div>
-        )}
-
-        {/* Quota Exceeded Block */}
-        {isQuotaFull && !previewUrl ? (
+        {/* Zona Interactiva de Selección */}
+        {isQuotaFull && queue.length === 0 ? (
           <div className="p-6 rounded-2xl bg-secondary/50 border border-purple-100 text-center space-y-2">
             <Info className="w-6 h-6 text-primary mx-auto" />
             <p className="text-sm font-bold text-plum">
               Has alcanzado el límite de 10 fotografías para esta colección
             </p>
             <p className="text-xs text-muted-foreground max-w-md mx-auto">
-              Para agregar una fotografía nueva o sustituir una existente, primero debes eliminar
-              alguna de las fotos de la galería inferior.
+              Para agregar nuevas fotografías o sustituir existentes, primero debes eliminar alguna
+              de las fotos guardadas en la galería inferior.
             </p>
           </div>
-        ) : previewUrl && selectedFile ? (
-          /* Preview Mode Before Confirming */
-          <div className="p-5 rounded-2xl border-2 border-primary/40 bg-rose-50/30 space-y-4 animate-in fade-in duration-200">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-primary flex items-center gap-1.5 uppercase tracking-wider">
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Vista Previa antes de confirmar</span>
-              </span>
-              <button
-                type="button"
-                onClick={handleCancelPreview}
-                disabled={isUploading}
-                className="p-1.5 rounded-full hover:bg-rose-100 text-muted-foreground hover:text-plum transition-colors cursor-pointer"
-                title="Descartar vista previa"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-center">
-              {/* Preview Thumbnail */}
-              <div className="sm:col-span-4 relative aspect-square w-full max-w-[200px] mx-auto rounded-2xl overflow-hidden border border-rose-200 shadow-sm bg-white">
-                <Image
-                  src={previewUrl}
-                  alt="Vista previa"
-                  fill
-                  className="object-cover"
-                  unoptimized
-                />
-              </div>
-
-              {/* Preview Details and Action */}
-              <div className="sm:col-span-8 space-y-3">
-                <div className="space-y-1 text-xs">
-                  <p className="text-plum font-bold truncate">Archivo: {selectedFile.name}</p>
-                  <p className="text-muted-foreground">
-                    Tamaño: {(selectedFile.size / 1024).toFixed(1)} KB
-                  </p>
-                  <p className="text-muted-foreground">Tipo detectado: {selectedFile.type}</p>
-                  <p className="text-[11px] text-emerald-700 font-medium">
-                    ✓ Verificado localmente. La imagen original en tu computadora no se modificará.
-                  </p>
-                </div>
-
-                <div className="pt-2 flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={handleConfirmUpload}
-                    disabled={isUploading}
-                    className="px-6 py-2.5 rounded-full text-xs font-bold text-white bg-primary hover:bg-[#c93d75] disabled:opacity-50 flex items-center gap-2 shadow-xs transition-colors cursor-pointer"
-                  >
-                    {isUploading ? (
-                      <>
-                        <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                        <span>Subiendo a Supabase Storage...</span>
-                      </>
-                    ) : (
-                      <>
-                        <UploadCloud className="w-4 h-4" />
-                        <span>Confirmar y Guardar Fotografía</span>
-                      </>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleCancelPreview}
-                    disabled={isUploading}
-                    className="px-4 py-2.5 rounded-full text-xs font-bold text-plum bg-secondary hover:bg-rose-100/70 border border-purple-100 transition-colors cursor-pointer"
-                  >
-                    Cancelar
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
         ) : (
-          /* File Input Trigger Zone */
-          <div
-            onClick={() => fileInputRef.current?.click()}
-            className="border-2 border-dashed border-rose-200 hover:border-primary/60 rounded-2xl p-8 text-center cursor-pointer transition-colors bg-rose-50/20 hover:bg-rose-50/40 space-y-3 group"
-          >
+          <div className="space-y-4">
             <input
               ref={fileInputRef}
               type="file"
-              accept=".jpg,.jpeg,.png,.webp"
-              onChange={handleFileChange}
+              multiple
+              accept=".jpg,.jpeg,.png,.webp,.heic,.heif"
+              onChange={handleFilesSelected}
               className="hidden"
             />
-            <div className="w-12 h-12 rounded-full bg-white text-primary group-hover:scale-110 flex items-center justify-center mx-auto shadow-2xs border border-rose-100 transition-transform">
-              <FileImage className="w-6 h-6" />
-            </div>
-            <div className="space-y-1">
+
+            {/* Botón / Zona Drag & Click */}
+            <div
+              onClick={() => fileInputRef.current?.click()}
+              className="border-2 border-dashed border-rose-200 hover:border-primary/60 rounded-2xl p-7 text-center cursor-pointer transition-colors bg-rose-50/20 hover:bg-rose-50/40 space-y-2 group"
+            >
+              <div className="w-12 h-12 rounded-full bg-white text-primary group-hover:scale-110 flex items-center justify-center mx-auto shadow-2xs border border-rose-100 transition-transform">
+                <FileImage className="w-6 h-6" />
+              </div>
               <p className="text-sm font-bold text-plum">
-                Haz clic para seleccionar una fotografía desde tu dispositivo
+                Selecciona una o múltiples fotografías (con Ctrl o Shift)
               </p>
               <p className="text-xs text-muted-foreground">
-                Se mostrará una vista previa obligatoria antes de confirmar la carga.
+                Soporta archivos <strong>HEIC/HEIF</strong> originales de teléfono (se convertirán
+                automáticamente a JPG).
               </p>
             </div>
           </div>
         )}
+
+        {/* Cola de Carga Pendiente (Multi-Upload Queue) */}
+        {queue.length > 0 && (
+          <div className="p-5 rounded-2xl border-2 border-primary/30 bg-rose-50/30 space-y-4 animate-in fade-in duration-200">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-rose-200/60">
+              <div className="flex items-center gap-2">
+                <Layers className="w-4 h-4 text-primary" />
+                <span className="text-xs font-bold text-plum uppercase tracking-wider">
+                  Cola de Fotografías ({queue.length})
+                </span>
+                <span className="text-[11px] text-muted-foreground">
+                  • {pendingCount} pendientes de subida
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={isProcessingQueue || totalOccupied >= MAX_IMAGES_PER_COLLECTION}
+                  className="px-3 py-1.5 rounded-full text-xs font-bold text-plum bg-white hover:bg-rose-50 border border-rose-200 flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Añadir más</span>
+                </button>
+
+                {queue.some((i) => i.status === "success") && (
+                  <button
+                    type="button"
+                    onClick={handleClearCompleted}
+                    disabled={isProcessingQueue}
+                    className="px-3 py-1.5 rounded-full text-xs font-medium text-muted-foreground hover:text-plum hover:bg-rose-100/60 transition-colors cursor-pointer"
+                  >
+                    Limpiar completadas
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Listado de Archivos en la Cola */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-80 overflow-y-auto pr-1">
+              {queue.map((item) => (
+                <div
+                  key={item.id}
+                  className="p-3 bg-white rounded-xl border border-rose-100 shadow-2xs flex items-center justify-between gap-3"
+                >
+                  {/* Miniatura o Placeholder HEIC */}
+                  <div className="relative w-14 h-14 rounded-lg overflow-hidden bg-rose-50 border border-rose-100 shrink-0 flex items-center justify-center">
+                    {item.previewUrl ? (
+                      <Image
+                        src={item.previewUrl}
+                        alt={item.file.name}
+                        fill
+                        className="object-cover"
+                        unoptimized
+                      />
+                    ) : item.isHeic ? (
+                      <div className="text-center p-1">
+                        <Sparkles className="w-4 h-4 text-primary mx-auto" />
+                        <span className="text-[9px] font-black text-primary">HEIC</span>
+                      </div>
+                    ) : (
+                      <FileImage className="w-5 h-5 text-muted-foreground" />
+                    )}
+                  </div>
+
+                  {/* Datos del archivo */}
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <p className="text-xs font-bold text-plum truncate" title={item.file.name}>
+                      {item.file.name}
+                    </p>
+                    <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
+                      <span>{(item.file.size / 1024).toFixed(0)} KB</span>
+                      {item.isHeic && (
+                        <span className="text-primary font-bold bg-rose-50 px-1.5 py-0.2 rounded">
+                          Convierte a JPG
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Estado del Item */}
+                    {item.status === "uploading" && (
+                      <div className="space-y-1">
+                        <div className="w-full bg-rose-100 h-1.5 rounded-full overflow-hidden">
+                          <div className="bg-primary h-full animate-pulse w-3/4 rounded-full" />
+                        </div>
+                        <span className="text-[10px] text-primary font-medium flex items-center gap-1">
+                          <div className="w-2.5 h-2.5 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+                          Subiendo y procesando...
+                        </span>
+                      </div>
+                    )}
+
+                    {item.status === "success" && (
+                      <span className="text-[10px] font-bold text-emerald-700 flex items-center gap-1">
+                        <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                        Guardada en Storage
+                      </span>
+                    )}
+
+                    {item.status === "error" && (
+                      <span
+                        className="text-[10px] font-medium text-destructive flex items-center gap-1 truncate"
+                        title={item.errorMessage}
+                      >
+                        <AlertCircle className="w-3 h-3 shrink-0" />
+                        {item.errorMessage || "Error al subir"}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Acciones del Item */}
+                  <div className="shrink-0 flex items-center gap-1">
+                    {item.status === "error" && (
+                      <button
+                        type="button"
+                        onClick={() => handleRetryItem(item)}
+                        disabled={isProcessingQueue}
+                        className="p-1.5 rounded-lg text-primary hover:bg-rose-100 transition-colors cursor-pointer"
+                        title="Reintentar esta fotografía"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+
+                    {item.status !== "uploading" && item.status !== "success" && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveFromQueue(item.id)}
+                        disabled={isProcessingQueue}
+                        className="p-1.5 rounded-lg text-muted-foreground hover:text-destructive hover:bg-rose-100 transition-colors cursor-pointer"
+                        title="Quitar de la cola"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Botón Principal de Confirmación */}
+            {pendingCount > 0 && (
+              <div className="pt-3 flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-rose-200/60">
+                <span className="text-xs text-muted-foreground">
+                  Concurrencia controlada: se procesarán de a 2 imágenes simultáneas para máxima
+                  estabilidad.
+                </span>
+
+                <button
+                  type="button"
+                  onClick={handleUploadQueue}
+                  disabled={isProcessingQueue}
+                  className="w-full sm:w-auto px-7 py-2.5 rounded-full text-xs font-bold text-white bg-primary hover:bg-[#c93d75] disabled:opacity-50 flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
+                >
+                  {isProcessingQueue ? (
+                    <>
+                      <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                      <span>Subiendo fotografías...</span>
+                    </>
+                  ) : (
+                    <>
+                      <UploadCloud className="w-4 h-4" />
+                      <span>
+                        Subir {pendingCount}{" "}
+                        {pendingCount === 1 ? "foto pendiente" : "fotos pendientes"}
+                      </span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Current Photo Gallery Grid */}
+      {/* Galería de Fotografías Guardadas en Catálogo */}
       <div className="bg-white rounded-3xl p-6 sm:p-7 border border-rose-100 shadow-xs space-y-5">
         <div className="flex items-center justify-between pb-3 border-b border-rose-100">
           <div className="flex items-center gap-2">
@@ -387,7 +758,7 @@ export function CollectionPhotoManager({
         </div>
 
         {images.length === 0 ? (
-          /* Fallback State */
+          /* Estado Vacío */
           <div className="py-12 px-6 text-center space-y-3 bg-secondary/20 rounded-2xl border border-dashed border-rose-200">
             <p className="text-sm font-bold text-plum">
               Esta colección aún no tiene fotografías en Supabase Storage
@@ -398,57 +769,97 @@ export function CollectionPhotoManager({
             </p>
           </div>
         ) : (
-          /* Grid of Uploaded Images */
+          /* Cuadrícula de Fotografías */
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-            {images.map((img, index) => (
-              <div
-                key={img.id}
-                className="group relative bg-white rounded-2xl border border-rose-100 overflow-hidden shadow-2xs hover:shadow-sm transition-all flex flex-col justify-between"
-              >
-                {/* Image Container */}
-                <div className="relative aspect-square w-full bg-rose-50/50 overflow-hidden">
-                  <Image
-                    src={img.public_url}
-                    alt={img.file_name}
-                    fill
-                    className="object-cover group-hover:scale-105 transition-transform duration-300"
-                    sizes="(max-width: 640px) 100vw, (max-width: 768px) 50vw, 25vw"
-                  />
-                  <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-black/60 text-white text-[10px] font-bold backdrop-blur-xs">
-                    #{index + 1}
-                  </span>
-                </div>
+            {images.map((img, index) => {
+              const isPrimary =
+                Boolean(img.is_primary) || (index === 0 && !images.some((i) => i.is_primary));
+              const isSettingThisPrimary = settingPrimaryId === img.id;
 
-                {/* Metadata & Actions */}
-                <div className="p-3 space-y-2">
-                  <div className="space-y-0.5 text-left">
-                    <p className="text-xs font-bold text-plum truncate" title={img.file_name}>
-                      {img.file_name}
-                    </p>
-                    <p className="text-[10px] text-muted-foreground">
-                      {(img.file_size_bytes / 1024).toFixed(1)} KB •{" "}
-                      {img.mime_type.split("/")[1]?.toUpperCase()}
-                    </p>
+              return (
+                <div
+                  key={img.id}
+                  className={`group relative bg-white rounded-2xl border overflow-hidden shadow-2xs hover:shadow-sm transition-all flex flex-col justify-between ${
+                    isPrimary ? "ring-2 ring-primary border-primary/50" : "border-rose-100"
+                  }`}
+                >
+                  {/* Contenedor de la Imagen */}
+                  <div className="relative aspect-square w-full bg-rose-50/50 overflow-hidden">
+                    <Image
+                      src={img.public_url}
+                      alt={img.file_name}
+                      fill
+                      className="object-cover group-hover:scale-105 transition-transform duration-300"
+                      sizes="(max-width: 640px) 100vw, (max-width: 768px) 50vw, 25vw"
+                    />
+
+                    {/* Insignia de Portada Principal */}
+                    {isPrimary ? (
+                      <span className="absolute top-2 left-2 px-2.5 py-1 rounded-full bg-primary text-white text-[10px] font-extrabold shadow-sm flex items-center gap-1 z-10 backdrop-blur-xs">
+                        <Star className="w-3 h-3 fill-white" />
+                        <span>Portada Principal</span>
+                      </span>
+                    ) : (
+                      <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-black/60 text-white text-[10px] font-bold backdrop-blur-xs">
+                        #{index + 1}
+                      </span>
+                    )}
                   </div>
 
-                  <div className="pt-2 border-t border-rose-50 flex items-center justify-between">
-                    <button
-                      type="button"
-                      onClick={() => setImageToDelete(img)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-bold text-destructive hover:bg-rose-50 transition-colors cursor-pointer w-full justify-center"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Eliminar</span>
-                    </button>
+                  {/* Metadatos y Acciones */}
+                  <div className="p-3 space-y-2">
+                    <div className="space-y-0.5 text-left">
+                      <p className="text-xs font-bold text-plum truncate" title={img.file_name}>
+                        {img.file_name}
+                      </p>
+                      <p className="text-[10px] text-muted-foreground">
+                        {(img.file_size_bytes / 1024).toFixed(1)} KB •{" "}
+                        {img.mime_type.split("/")[1]?.toUpperCase()}
+                      </p>
+                    </div>
+
+                    <div className="pt-2 border-t border-rose-50 flex flex-col gap-1.5">
+                      {/* Botón para Establecer como Principal */}
+                      {!isPrimary && (
+                        <button
+                          type="button"
+                          onClick={() => handleSetPrimary(img)}
+                          disabled={isSettingThisPrimary}
+                          className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold text-plum bg-secondary hover:bg-rose-100 border border-purple-100 transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          {isSettingThisPrimary ? (
+                            <>
+                              <div className="w-3 h-3 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+                              <span>Asignando...</span>
+                            </>
+                          ) : (
+                            <>
+                              <Star className="w-3.5 h-3.5 text-primary" />
+                              <span>Establecer como principal</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+
+                      {/* Botón Eliminar */}
+                      <button
+                        type="button"
+                        onClick={() => setImageToDelete(img)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-[11px] font-bold text-destructive hover:bg-rose-50 transition-colors cursor-pointer w-full justify-center"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Eliminar</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
 
-      {/* Confirmation Modal for Image Deletion */}
+      {/* Modal de Confirmación para Eliminación */}
       {imageToDelete && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in duration-200">
           <div className="bg-white rounded-3xl p-6 sm:p-7 max-w-md w-full border border-rose-100 shadow-2xl space-y-5 animate-in zoom-in-95 duration-200">
@@ -462,6 +873,12 @@ export function CollectionPhotoManager({
                 ¿Estás seguro de que deseas eliminar permanentemente la fotografía{" "}
                 <strong className="text-plum">&ldquo;{imageToDelete.file_name}&rdquo;</strong>?
               </p>
+              {imageToDelete.is_primary && (
+                <p className="text-[11px] text-primary font-semibold bg-rose-50 p-2 rounded-xl border border-rose-200">
+                  ⚠️ Esta imagen es la portada principal. Si la eliminas, otra foto de la colección
+                  asumirá automáticamente el rol de principal.
+                </p>
+              )}
               <p className="text-[11px] text-muted-foreground">
                 Esta acción eliminará el archivo de Supabase Storage y su referencia en la base de
                 datos. No afectará las imágenes de tu computadora.

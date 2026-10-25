@@ -15,6 +15,7 @@ export interface CollectionImageRecord {
   file_size_bytes: number;
   mime_type: string;
   position: number;
+  is_primary?: boolean;
   created_at: string;
 }
 
@@ -104,7 +105,18 @@ export async function getCollectionImages(
       return { success: false, error: error.message };
     }
 
-    return { success: true, data: data || [] };
+    const records = (data || []) as CollectionImageRecord[];
+    // Priorizar foto marcada como is_primary en primer lugar
+    records.sort((a, b) => {
+      const aPrimary = Boolean(a.is_primary);
+      const bPrimary = Boolean(b.is_primary);
+      if (aPrimary && !bPrimary) return -1;
+      if (!aPrimary && bPrimary) return 1;
+      if (a.position !== b.position) return a.position - b.position;
+      return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+    });
+
+    return { success: true, data: records };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Error al consultar fotografías.";
     return { success: false, error: message };
@@ -173,16 +185,47 @@ export async function uploadCollectionImage(
       return { success: false, error: validation.error || "Archivo no válido." };
     }
 
+    // 5.1. Conversión de HEIC / HEIF a JPEG compatible con Web y Supabase Storage
+    let uploadBuffer: Buffer = nodeBuffer;
+    let uploadMimeType: string = validation.detectedMimeType;
+    let uploadExt = file.name.split(".").pop()?.toLowerCase() || "webp";
+    let uploadSizeBytes = file.size;
+
+    if (
+      validation.detectedMimeType === "image/heic" ||
+      validation.detectedMimeType === "image/heif"
+    ) {
+      try {
+        const heicConvert = (await import("heic-convert")).default;
+        const convertedArrayBuffer = await heicConvert({
+          buffer: nodeBuffer,
+          format: "JPEG",
+          quality: 0.9,
+        });
+
+        uploadBuffer = Buffer.from(convertedArrayBuffer);
+        uploadMimeType = "image/jpeg";
+        uploadExt = "jpg";
+        uploadSizeBytes = uploadBuffer.length;
+      } catch (convErr: unknown) {
+        console.error("Error al convertir imagen HEIC/HEIF a JPEG:", convErr);
+        return {
+          success: false,
+          error:
+            "No fue posible procesar o convertir la fotografía HEIC/HEIF. Asegúrate de que el archivo no esté dañado.",
+        };
+      }
+    }
+
     // 6. Generar ruta estructurada en Storage
-    const ext = file.name.split(".").pop()?.toLowerCase() || "webp";
     const uniqueId = crypto.randomUUID();
-    const storagePath = `collections/${collectionId}/${Date.now()}_${uniqueId}.${ext}`;
+    const storagePath = `collections/${collectionId}/${Date.now()}_${uniqueId}.${uploadExt}`;
 
     // 7. Cargar archivo al bucket de Supabase Storage ('catalog-images')
     const { error: storageError } = await supabase.storage
       .from("catalog-images")
-      .upload(storagePath, nodeBuffer, {
-        contentType: validation.detectedMimeType,
+      .upload(storagePath, uploadBuffer, {
+        contentType: uploadMimeType,
         cacheControl: "3600",
         upsert: false,
       });
@@ -201,21 +244,39 @@ export async function uploadCollectionImage(
     } = supabase.storage.from("catalog-images").getPublicUrl(storagePath);
 
     // 9. Registrar en la tabla persistente collection_images
+    // Si la colección no tiene fotos aún, esta primera foto se designa automáticamente como principal (is_primary: true)
     const nextPosition = count ?? 0;
-    const { data: insertedRecord, error: dbError } = await supabase
+    const isFirstImage = (count ?? 0) === 0;
+
+    const insertPayload: Record<string, unknown> = {
+      collection_id: collectionId,
+      collection_slug: validProduct.slug,
+      storage_path: storagePath,
+      public_url: publicUrl,
+      file_name: file.name,
+      file_size_bytes: uploadSizeBytes,
+      mime_type: uploadMimeType,
+      position: nextPosition,
+      is_primary: isFirstImage,
+    };
+
+    let { data: insertedRecord, error: dbError } = await supabase
       .from("collection_images")
-      .insert({
-        collection_id: collectionId,
-        collection_slug: validProduct.slug,
-        storage_path: storagePath,
-        public_url: publicUrl,
-        file_name: file.name,
-        file_size_bytes: file.size,
-        mime_type: validation.detectedMimeType,
-        position: nextPosition,
-      })
+      .insert(insertPayload)
       .select()
       .single();
+
+    // Fallback defensivo: si la columna is_primary aún no se ha agregado a la BD remota, reintentar sin ella
+    if (dbError && dbError.message.includes("is_primary")) {
+      delete insertPayload.is_primary;
+      const retryResult = await supabase
+        .from("collection_images")
+        .insert(insertPayload)
+        .select()
+        .single();
+      insertedRecord = retryResult.data;
+      dbError = retryResult.error;
+    }
 
     // 10. Si la inserción en BD falla (por ejemplo, por el trigger de 10 imágenes ante concurrencia)
     // eliminamos el archivo subido en Storage inmediatamente para evitar registros huérfanos.
@@ -254,6 +315,7 @@ export async function uploadCollectionImage(
 
 /**
  * Elimina una fotografía de Supabase Storage y de collection_images.
+ * Si la foto eliminada era la principal, promueve automáticamente otra foto existente como principal.
  */
 export async function deleteCollectionImage(
   imageId: string,
@@ -268,14 +330,39 @@ export async function deleteCollectionImage(
 
     const supabase = await createClient();
 
-    // 2. Eliminar registro en base de datos primero
+    // 2. Obtener datos de la imagen antes de eliminarla para conocer su colección y si era principal
+    const { data: targetImage } = await supabase
+      .from("collection_images")
+      .select("id, collection_id, is_primary")
+      .eq("id", imageId)
+      .maybeSingle();
+
+    // 3. Eliminar registro en base de datos primero
     const { error: dbError } = await supabase.from("collection_images").delete().eq("id", imageId);
 
     if (dbError) {
       return { success: false, error: `Error eliminando de base de datos: ${dbError.message}` };
     }
 
-    // 3. Eliminar archivo en Supabase Storage
+    // 4. Si la imagen eliminada era la principal, promover la siguiente foto restante
+    if (targetImage && targetImage.collection_id && targetImage.is_primary) {
+      const { data: remainingImages } = await supabase
+        .from("collection_images")
+        .select("id")
+        .eq("collection_id", targetImage.collection_id)
+        .order("position", { ascending: true })
+        .order("created_at", { ascending: true })
+        .limit(1);
+
+      if (remainingImages && remainingImages.length > 0) {
+        await supabase
+          .from("collection_images")
+          .update({ is_primary: true })
+          .eq("id", remainingImages[0].id);
+      }
+    }
+
+    // 5. Eliminar archivo en Supabase Storage
     if (storagePath) {
       const { error: storageError } = await supabase.storage
         .from("catalog-images")
@@ -286,7 +373,7 @@ export async function deleteCollectionImage(
       }
     }
 
-    // 4. Revalidar rutas
+    // 6. Revalidar rutas
     try {
       revalidatePath("/productos");
       revalidatePath("/admin");
@@ -308,7 +395,82 @@ export async function deleteCollectionImage(
 }
 
 /**
+ * Establece una fotografía específica como la principal de su colección.
+ * Desactiva cualquier fotografía principal previa en la misma colección de forma atómica.
+ */
+export async function setCollectionPrimaryImage(
+  collectionId: string,
+  imageId: string
+): Promise<ActionResult<null>> {
+  try {
+    // 1. Verificación de permisos de administrador
+    const authCheck = await verifyAdminUser();
+    if (!authCheck.isAdmin) {
+      return { success: false, error: authCheck.error };
+    }
+
+    const supabase = await createClient();
+
+    // 2. Intentar ejecutar la función RPC atómica de PostgreSQL si está disponible
+    const { error: rpcError } = await supabase.rpc("set_collection_primary_image", {
+      p_collection_id: collectionId,
+      p_image_id: imageId,
+    });
+
+    if (rpcError) {
+      // Fallback: Si la función RPC aún no se ha creado en la base de datos remota,
+      // actualizamos mediante sentencias secuenciales controladas
+      const { error: resetError } = await supabase
+        .from("collection_images")
+        .update({ is_primary: false })
+        .eq("collection_id", collectionId);
+
+      if (resetError) {
+        return {
+          success: false,
+          error: `Error al reiniciar estado principal: ${resetError.message}`,
+        };
+      }
+
+      const { error: setPrimaryError } = await supabase
+        .from("collection_images")
+        .update({ is_primary: true })
+        .eq("id", imageId)
+        .eq("collection_id", collectionId);
+
+      if (setPrimaryError) {
+        return {
+          success: false,
+          error: `Error al establecer imagen principal: ${setPrimaryError.message}`,
+        };
+      }
+    }
+
+    // 3. Revalidar rutas para actualización instantánea
+    try {
+      revalidatePath("/productos");
+      revalidatePath("/admin");
+      revalidatePath("/mi-cuenta");
+      revalidatePath("/mi-cuenta/catalogo");
+    } catch (revalidateErr) {
+      console.warn("Revalidate error (ignorado):", revalidateErr);
+    }
+
+    return { success: true, data: null };
+  } catch (err: unknown) {
+    console.error("Error inesperado en setCollectionPrimaryImage:", err);
+    const message =
+      err instanceof Error ? err.message : "Error inesperado al establecer fotografía principal.";
+    return {
+      success: false,
+      error: message,
+    };
+  }
+}
+
+/**
  * Obtiene todas las fotografías del catálogo agrupadas por collection_id para visualización pública.
+ * Las fotografías marcadas como principales (is_primary) se ordenan al inicio de cada lista.
  */
 export async function getAllPublicCollectionImages(): Promise<
   Record<string, CollectionImageRecord[]>
@@ -334,7 +496,19 @@ export async function getAllPublicCollectionImages(): Promise<
       if (!grouped[img.collection_id]) {
         grouped[img.collection_id] = [];
       }
-      grouped[img.collection_id].push(img);
+      grouped[img.collection_id].push(img as CollectionImageRecord);
+    }
+
+    // Ordenar cada colección para que la foto principal (is_primary = true) quede en la primera posición [0]
+    for (const key of Object.keys(grouped)) {
+      grouped[key].sort((a, b) => {
+        const aPrimary = Boolean(a.is_primary);
+        const bPrimary = Boolean(b.is_primary);
+        if (aPrimary && !bPrimary) return -1;
+        if (!aPrimary && bPrimary) return 1;
+        if (a.position !== b.position) return a.position - b.position;
+        return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+      });
     }
 
     return grouped;

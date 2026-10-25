@@ -2,7 +2,13 @@ import { z } from "zod";
 
 export const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
 export const MAX_IMAGES_PER_COLLECTION = 10;
-export const ALLOWED_MIME_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
+export const ALLOWED_MIME_TYPES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/heic",
+  "image/heif",
+] as const;
 
 export type AllowedMimeType = (typeof ALLOWED_MIME_TYPES)[number];
 
@@ -14,19 +20,19 @@ export interface FileValidationResult {
 
 /**
  * Detecta el tipo MIME real inspeccionando los Magic Bytes (primeros bytes del buffer).
- * Previene ataques de extensión falsa (ej: SVG o .exe renombrado a .jpg).
+ * Previene ataques de extensión falsa (ej: SVG o .exe renombrado a .jpg o .heic).
  */
 export function detectImageMagicBytes(buffer: Uint8Array): AllowedMimeType | null {
   if (buffer.length < 12) {
     return null;
   }
 
-  // JPEG: FF D8 FF
+  // 1. JPEG: FF D8 FF
   if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
     return "image/jpeg";
   }
 
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  // 2. PNG: 89 50 4E 47 0D 0A 1A 0A
   if (
     buffer[0] === 0x89 &&
     buffer[1] === 0x50 &&
@@ -40,7 +46,7 @@ export function detectImageMagicBytes(buffer: Uint8Array): AllowedMimeType | nul
     return "image/png";
   }
 
-  // WebP: RIFF (bytes 0-3) + WEBP (bytes 8-11)
+  // 3. WebP: RIFF (bytes 0-3) + WEBP (bytes 8-11)
   // 'R'=0x52, 'I'=0x49, 'F'=0x46, 'F'=0x46
   // 'W'=0x57, 'E'=0x45, 'B'=0x42, 'P'=0x50
   if (
@@ -54,6 +60,39 @@ export function detectImageMagicBytes(buffer: Uint8Array): AllowedMimeType | nul
     buffer[11] === 0x50
   ) {
     return "image/webp";
+  }
+
+  // 4. HEIC / HEIF: ISOBMFF contenedor con box 'ftyp' en bytes 4-7
+  // 'f'=0x66, 't'=0x74, 'y'=0x79, 'p'=0x70
+  if (buffer[4] === 0x66 && buffer[5] === 0x74 && buffer[6] === 0x79 && buffer[7] === 0x70) {
+    const brandStr = String.fromCharCode(buffer[8], buffer[9], buffer[10], buffer[11]);
+    const heicBrands = ["heic", "heix", "hevc", "hevx"];
+    const heifBrands = ["mif1", "msf1"];
+
+    if (heicBrands.includes(brandStr)) {
+      return "image/heic";
+    }
+    if (heifBrands.includes(brandStr)) {
+      return "image/heif";
+    }
+
+    // Inspeccionar marcas compatibles en el box ftyp si la marca principal es genérica
+    const boxSize = (buffer[0] << 24) | (buffer[1] << 16) | (buffer[2] << 8) | buffer[3];
+    const maxSearch = Math.min(boxSize > 0 ? boxSize : 64, buffer.length);
+    for (let offset = 16; offset + 4 <= maxSearch; offset += 4) {
+      const compBrand = String.fromCharCode(
+        buffer[offset],
+        buffer[offset + 1],
+        buffer[offset + 2],
+        buffer[offset + 3]
+      );
+      if (heicBrands.includes(compBrand)) {
+        return "image/heic";
+      }
+      if (heifBrands.includes(compBrand)) {
+        return "image/heif";
+      }
+    }
   }
 
   return null;
@@ -94,14 +133,14 @@ export function validateImageFile(
     };
   }
 
-  // 3. Validar extensiones válidas de fotografía
-  const validExtensions = [".jpg", ".jpeg", ".png", ".webp"];
+  // 3. Validar extensiones válidas de fotografía (incluyendo .heic y .heif)
+  const validExtensions = [".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"];
   const hasValidExt = validExtensions.some((ext) => lowerName.endsWith(ext));
 
   if (!hasValidExt) {
     return {
       valid: false,
-      error: "Formato no permitido. Solo se aceptan fotografías JPG, PNG o WebP.",
+      error: "Formato no permitido. Solo se aceptan fotografías JPG, PNG, WebP o HEIC/HEIF.",
     };
   }
 

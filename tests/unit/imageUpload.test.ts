@@ -54,6 +54,76 @@ describe("Validación de Fotografías e Integridad de Archivos", () => {
     expect(result.detectedMimeType).toBe("image/webp");
   });
 
+  it("detecta correctamente una imagen HEIC válida por magic bytes (ftypheic)", () => {
+    // Magic bytes HEIC: 00 00 00 18 'f' 't' 'y' 'p' 'h' 'e' 'i' 'c' ...
+    const heicBuffer = new Uint8Array([
+      0x00,
+      0x00,
+      0x00,
+      0x18, // box size: 24 bytes
+      0x66,
+      0x74,
+      0x79,
+      0x70, // 'ftyp'
+      0x68,
+      0x65,
+      0x69,
+      0x63, // 'heic'
+      0x00,
+      0x00,
+      0x00,
+      0x00, // minor version
+      0x6d,
+      0x69,
+      0x66,
+      0x31, // compatible brand 'mif1'
+      0x68,
+      0x65,
+      0x69,
+      0x63, // compatible brand 'heic'
+    ]);
+    expect(detectImageMagicBytes(heicBuffer)).toBe("image/heic");
+
+    const result = validateImageFile("foto-original.heic", 3500, heicBuffer);
+    expect(result.valid).toBe(true);
+    expect(result.detectedMimeType).toBe("image/heic");
+  });
+
+  it("detecta correctamente una imagen HEIF válida con marca mif1", () => {
+    // Magic bytes HEIF: 00 00 00 18 'f' 't' 'y' 'p' 'm' 'i' 'f' '1' ...
+    const heifBuffer = new Uint8Array([
+      0x00,
+      0x00,
+      0x00,
+      0x18,
+      0x66,
+      0x74,
+      0x79,
+      0x70, // 'ftyp'
+      0x6d,
+      0x69,
+      0x66,
+      0x31, // 'mif1'
+      0x00,
+      0x00,
+      0x00,
+      0x00,
+      0x6d,
+      0x69,
+      0x66,
+      0x31,
+      0x6d,
+      0x73,
+      0x66,
+      0x31,
+    ]);
+    expect(detectImageMagicBytes(heifBuffer)).toBe("image/heif");
+
+    const result = validateImageFile("foto-iphone.heif", 4200, heifBuffer);
+    expect(result.valid).toBe(true);
+    expect(result.detectedMimeType).toBe("image/heif");
+  });
+
   it("rechaza archivos con extensión .svg aunque el nombre parezca válido", () => {
     const dummyBuffer = new Uint8Array(20);
     const result = validateImageFile("logo.svg", 500, dummyBuffer);
@@ -61,12 +131,18 @@ describe("Validación de Fotografías e Integridad de Archivos", () => {
     expect(result.error).toContain("SVG");
   });
 
-  it("rechaza archivos disfrazados (ej: script o ejecutable renombrado a .jpg)", () => {
+  it("rechaza archivos disfrazados (ej: script o ejecutable renombrado a .jpg o .heic)", () => {
     // Archivo con contenido de texto "<script>" renombrado a foto.jpg
     const fakeBuffer = new TextEncoder().encode("<script>alert('hack')</script>   ");
-    const result = validateImageFile("foto-maliciosa.jpg", fakeBuffer.length, fakeBuffer);
-    expect(result.valid).toBe(false);
-    expect(result.error).toContain("no corresponde a una imagen válida");
+    const resultJpg = validateImageFile("foto-maliciosa.jpg", fakeBuffer.length, fakeBuffer);
+    expect(resultJpg.valid).toBe(false);
+    expect(resultJpg.error).toContain("no corresponde a una imagen válida");
+
+    // Archivo de texto plano falso renombrado a foto.heic
+    const fakeHeicBuffer = new TextEncoder().encode("Esto no es un archivo HEIC real");
+    const resultHeic = validateImageFile("foto-falsa.heic", fakeHeicBuffer.length, fakeHeicBuffer);
+    expect(resultHeic.valid).toBe(false);
+    expect(resultHeic.error).toContain("no corresponde a una imagen válida");
   });
 
   it("rechaza archivos que exceden el límite de 5 MB", () => {

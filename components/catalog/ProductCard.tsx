@@ -20,7 +20,7 @@ export function ProductCard({ product, onOpenDetails, images }: ProductCardProps
   const [imageError, setImageError] = useState(false);
 
   const hasPhotos = images && images.length > 0 && !imageError;
-  const primaryPhoto = hasPhotos ? images[0] : null;
+  const primaryPhoto = hasPhotos ? images.find((img) => img.is_primary) || images[0] : null;
 
   const handleQuickAdd = (e: React.MouseEvent) => {
     e.stopPropagation();
