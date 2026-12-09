@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from "react";
 import Image from "next/image";
 import { X, Plus, Minus, Check, Sparkles, Tag, ShieldCheck, Camera } from "lucide-react";
-import { CatalogProduct } from "@/lib/data/catalog";
+import { CatalogProduct, getProductOccasionLabels } from "@/lib/data/catalog";
 import { ProductVisual } from "./ProductVisual";
 import { useQuote } from "@/lib/context/QuoteContext";
 import { CollectionImageRecord } from "@/app/actions/admin-images";
@@ -231,6 +231,21 @@ export function ProductDetailModal({
               <p className="text-sm text-foreground/80 leading-relaxed font-normal">
                 {product.fullDescription}
               </p>
+
+              {/* Associated Occasions */}
+              {getProductOccasionLabels(product).length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-semibold text-plum/70 mr-1">Ideal para:</span>
+                  {getProductOccasionLabels(product).map((label) => (
+                    <span
+                      key={label}
+                      className="px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-secondary/70 text-plum border border-purple-100"
+                    >
+                      {label}
+                    </span>
+                  ))}
+                </div>
+              )}
 
               {/* Customization Details List */}
               <div className="space-y-2 pt-2">

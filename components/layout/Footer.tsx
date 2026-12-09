@@ -4,6 +4,7 @@ import Link from "next/link";
 import Image from "next/image";
 import { Phone, MapPin, ChevronUp } from "lucide-react";
 import { OFFICIAL_CONTACT, buildWhatsAppUrl } from "@/lib/constants/contact";
+import { CATALOG_CATEGORIES } from "@/lib/data/catalog";
 
 export function Footer() {
   const scrollToTop = () => {
@@ -62,40 +63,19 @@ export function Footer() {
           </nav>
         </div>
 
-        {/* Column 3: Services */}
+        {/* Column 3: Categories */}
         <div className="flex flex-col space-y-3">
-          <span className="text-sm font-extrabold text-[#4a154b]">Servicios</span>
+          <span className="text-sm font-extrabold text-[#4a154b]">Categorías</span>
           <nav className="flex flex-col space-y-2 text-xs font-medium text-muted-foreground">
-            <Link
-              href="/productos?categoria=regalos-personalizados"
-              className="hover:text-primary transition-colors"
-            >
-              Regalos Personalizados
-            </Link>
-            <Link
-              href="/productos?categoria=papeleria-creativa"
-              className="hover:text-primary transition-colors"
-            >
-              Papelería Creativa
-            </Link>
-            <Link
-              href="/productos?categoria=dtf-textil"
-              className="hover:text-primary transition-colors"
-            >
-              DTF Textil
-            </Link>
-            <Link
-              href="/productos?categoria=sublimacion"
-              className="hover:text-primary transition-colors"
-            >
-              Sublimación
-            </Link>
-            <Link
-              href="/productos?categoria=eventos"
-              className="hover:text-primary transition-colors"
-            >
-              Eventos
-            </Link>
+            {CATALOG_CATEGORIES.map((category) => (
+              <Link
+                key={category.id}
+                href={`/productos?categoria=${category.slug}`}
+                className="hover:text-primary transition-colors"
+              >
+                {category.name}
+              </Link>
+            ))}
           </nav>
         </div>
 
