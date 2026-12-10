@@ -32,11 +32,32 @@ describe("Middleware Supabase Session Resilience", () => {
     vi.restoreAllMocks();
   });
 
-  it("permite el paso inmediato en rutas públicas sin cookies de sesión y sin llamadas de red", async () => {
+  it("omite llamadas a Supabase en rutas públicas (/ y /productos) incluso si existen cookies de sesión", async () => {
     const fetchSpy = vi.fn();
     globalThis.fetch = fetchSpy as unknown as typeof fetch;
 
-    const req = new NextRequest("https://creaciones-ey-g-lx4k.vercel.app/");
+    const cookieHeader = `sb-example-project-auth-token=${createExpiredSessionCookieValue()}`;
+    const resHome = await middleware(
+      new NextRequest("https://creaciones-ey-g-lx4k.vercel.app/", {
+        headers: { cookie: cookieHeader },
+      })
+    );
+    const resProductos = await middleware(
+      new NextRequest("https://creaciones-ey-g-lx4k.vercel.app/productos", {
+        headers: { cookie: cookieHeader },
+      })
+    );
+
+    expect(resHome.status).toBe(200);
+    expect(resProductos.status).toBe(200);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("permite el paso inmediato en /admin sin cookies de sesión y sin llamadas de red", async () => {
+    const fetchSpy = vi.fn();
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    const req = new NextRequest("https://creaciones-ey-g-lx4k.vercel.app/admin");
     const start = Date.now();
     const res = await middleware(req);
     const elapsed = Date.now() - start;
@@ -46,18 +67,18 @@ describe("Middleware Supabase Session Resilience", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it("aborta y responde dentro del límite cuando Supabase Auth se queda colgado", async () => {
+  it("aborta y responde dentro del límite en /admin cuando Supabase Auth se queda colgado", async () => {
     const fetchSpy = vi.fn(
       (_input: RequestInfo | URL, init?: RequestInit) =>
         new Promise<Response>((_resolve, reject) => {
           init?.signal?.addEventListener("abort", () => {
-            reject(new DOMException("The operation was aborted", "AbortError"));
+            reject(new Error("The operation was aborted"));
           });
         })
     );
     globalThis.fetch = fetchSpy as unknown as typeof fetch;
 
-    const req = new NextRequest("https://creaciones-ey-g-lx4k.vercel.app/", {
+    const req = new NextRequest("https://creaciones-ey-g-lx4k.vercel.app/admin", {
       headers: {
         cookie: `sb-example-project-auth-token=${createExpiredSessionCookieValue()}`,
       },
@@ -68,11 +89,11 @@ describe("Middleware Supabase Session Resilience", () => {
     const elapsed = Date.now() - start;
 
     expect(res.status).toBe(200);
-    expect(elapsed).toBeLessThan(4000);
+    expect(elapsed).toBeLessThan(5000);
     expect(fetchSpy).toHaveBeenCalled();
   }, 10000);
 
-  it("corta los reintentos de Supabase Auth (30s) cuando Supabase devuelve 503", async () => {
+  it("corta los reintentos de Supabase Auth (30s) en /admin cuando Supabase devuelve 503", async () => {
     const fetchSpy = vi.fn(async () => {
       return new Response(JSON.stringify({ message: "Project paused or unavailable" }), {
         status: 503,
@@ -81,7 +102,7 @@ describe("Middleware Supabase Session Resilience", () => {
     });
     globalThis.fetch = fetchSpy as unknown as typeof fetch;
 
-    const req = new NextRequest("https://creaciones-ey-g-lx4k.vercel.app/", {
+    const req = new NextRequest("https://creaciones-ey-g-lx4k.vercel.app/admin", {
       headers: {
         cookie: `sb-example-project-auth-token=${createExpiredSessionCookieValue()}`,
       },
@@ -92,11 +113,11 @@ describe("Middleware Supabase Session Resilience", () => {
     const elapsed = Date.now() - start;
 
     expect(res.status).toBe(200);
-    expect(elapsed).toBeLessThan(4000);
+    expect(elapsed).toBeLessThan(5000);
     expect(fetchSpy).toHaveBeenCalled();
   }, 10000);
 
-  it("refresca la sesión y propaga las cookies cuando Supabase Auth responde normalmente", async () => {
+  it("refresca la sesión en /admin y propaga las cookies cuando Supabase Auth responde normalmente", async () => {
     const newExpiresAt = Math.floor(Date.now() / 1000) + 3600;
     const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -132,7 +153,6 @@ describe("Middleware Supabase Session Resilience", () => {
     const res = await middleware(req);
 
     expect(res.status).toBe(200);
-    // 1) POST /token?grant_type=refresh_token, 2) GET /user
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     const setCookieHeader = res.headers.get("set-cookie");
     expect(setCookieHeader).toContain("sb-example-project-auth-token=");

@@ -1,7 +1,14 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
-const SUPABASE_MIDDLEWARE_TIMEOUT_MS = 3000;
+const SUPABASE_MIDDLEWARE_TIMEOUT_MS = 4000;
+const AUTH_REFRESH_PREFIXES = ["/admin", "/mi-cuenta"];
+
+function requiresSessionRefresh(pathname: string): boolean {
+  return AUTH_REFRESH_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+  );
+}
 
 function hasSupabaseAuthCookie(request: NextRequest): boolean {
   return request.cookies
@@ -12,7 +19,7 @@ function hasSupabaseAuthCookie(request: NextRequest): boolean {
 function createAbortingFetch(controller: AbortController): typeof fetch {
   return (input, init) => {
     if (controller.signal.aborted) {
-      return Promise.reject(new DOMException("Supabase middleware timeout aborted", "AbortError"));
+      return Promise.reject(new Error("Supabase middleware timeout aborted"));
     }
 
     if (!init?.signal) {
@@ -39,6 +46,10 @@ export async function updateSession(request: NextRequest) {
     request,
   });
 
+  if (!requiresSessionRefresh(request.nextUrl.pathname)) {
+    return supabaseResponse;
+  }
+
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 
@@ -46,13 +57,13 @@ export async function updateSession(request: NextRequest) {
     return supabaseResponse;
   }
 
-  // Skip Supabase Auth round-trips when the request carries no session cookie
   if (!hasSupabaseAuthCookie(request)) {
     return supabaseResponse;
   }
 
   const controller = new AbortController();
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  let responseFinalized = false;
 
   try {
     const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
@@ -64,6 +75,7 @@ export async function updateSession(request: NextRequest) {
           return request.cookies.getAll();
         },
         setAll(cookiesToSet) {
+          if (responseFinalized) return;
           cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
           supabaseResponse = NextResponse.next({
             request,
@@ -82,7 +94,6 @@ export async function updateSession(request: NextRequest) {
       }, SUPABASE_MIDDLEWARE_TIMEOUT_MS);
     });
 
-    // Bound session verification/refresh so Edge Middleware never hits Vercel's 504 timeout
     const authPromise = supabase.auth.getUser().catch(() => undefined);
     const outcome = await Promise.race([authPromise, timeoutPromise]);
 
@@ -94,6 +105,7 @@ export async function updateSession(request: NextRequest) {
   } catch (error) {
     console.error("Middleware Supabase update error:", error);
   } finally {
+    responseFinalized = true;
     if (timeoutId !== undefined) {
       clearTimeout(timeoutId);
     }
