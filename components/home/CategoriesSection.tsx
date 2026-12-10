@@ -1,36 +1,6 @@
 import Link from "next/link";
-import { BookOpen, Briefcase, Gift, GraduationCap, PartyPopper, Sparkles } from "lucide-react";
 import { CATALOG_CATEGORIES } from "@/lib/data/catalog";
-
-const CATEGORY_VISUALS: Record<
-  string,
-  { icon: React.ComponentType<{ className?: string }>; iconWrapperColor: string }
-> = {
-  "papeleria-personalizada": {
-    icon: BookOpen,
-    iconWrapperColor: "bg-purple-50 text-[#9c7ac2] border-purple-200/80",
-  },
-  "material-escolar-didactico": {
-    icon: GraduationCap,
-    iconWrapperColor: "bg-teal-50 text-[#2ba8a0] border-teal-200/80",
-  },
-  "fiestas-decoracion": {
-    icon: PartyPopper,
-    iconWrapperColor: "bg-pink-50 text-[#e04b88] border-pink-200/80",
-  },
-  "invitaciones-recuerdos": {
-    icon: Sparkles,
-    iconWrapperColor: "bg-amber-50 text-[#d4a359] border-amber-200/80",
-  },
-  "regalos-detalles-personalizados": {
-    icon: Gift,
-    iconWrapperColor: "bg-rose-50 text-[#e04b88] border-rose-200/80",
-  },
-  "empresas-publicidad": {
-    icon: Briefcase,
-    iconWrapperColor: "bg-indigo-50 text-[#7c69be] border-indigo-200/80",
-  },
-};
+import { getCategoryVisual } from "@/components/catalog/categoryVisuals";
 
 export function CategoriesSection() {
   return (
@@ -47,10 +17,7 @@ export function CategoriesSection() {
       {/* 6-Column Categories Cards Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-5">
         {CATALOG_CATEGORIES.map((category) => {
-          const visual = CATEGORY_VISUALS[category.slug] || {
-            icon: Sparkles,
-            iconWrapperColor: "bg-rose-50 text-[#e04b88] border-rose-200/80",
-          };
+          const visual = getCategoryVisual(category.slug);
           const Icon = visual.icon;
 
           return (

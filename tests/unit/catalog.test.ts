@@ -10,6 +10,12 @@ import {
   resolveCategorySlug,
   resolveOccasionSlug,
 } from "@/lib/data/catalog";
+import {
+  DEFAULT_CATEGORY_VISUAL,
+  getCategoryPreviewData,
+  getCategoryVisual,
+} from "@/components/catalog/categoryVisuals";
+import type { CollectionImageRecord } from "@/app/actions/admin-images";
 
 const PRESERVED_PRODUCTS: Array<{ id: string; slug: string }> = [
   { id: "prod-1", slug: "etiquetas-escolares-personalizadas" },
@@ -153,5 +159,44 @@ describe("Integridad del Catálogo Reorganizado y Ocasiones", () => {
     // Los primeros 6 productos cubren exactamente las 6 categorías distintas
     const firstSixCategories = interleaved.slice(0, 6).map((p) => p.categorySlug);
     expect(new Set(firstSixCategories).size).toBe(6);
+
+    // Los primeros 12 productos destacados muestran exactamente 2 creaciones por cada categoría
+    const firstTwelve = interleaved.slice(0, 12);
+    expect(firstTwelve).toHaveLength(12);
+    for (const category of CATALOG_CATEGORIES) {
+      const countInTop12 = firstTwelve.filter((p) => p.categorySlug === category.slug).length;
+      expect(countInTop12).toBe(2);
+    }
+  });
+
+  it("resuelve metadata visual, conteo e imagen principal representativa para cada categoría", () => {
+    const fakePhoto = (id: string, isPrimary: boolean): CollectionImageRecord => ({
+      id,
+      collection_id: "prod-1",
+      collection_slug: "etiquetas-escolares-personalizadas",
+      storage_path: `collections/prod-1/${id}.jpg`,
+      public_url: `https://example.com/${id}.jpg`,
+      alt_text: null,
+      is_primary: isPrimary,
+      sort_order: 0,
+      created_at: "2026-01-01T00:00:00Z",
+    });
+
+    for (const category of CATALOG_CATEGORIES) {
+      const visual = getCategoryVisual(category.slug);
+      expect(visual).not.toBe(DEFAULT_CATEGORY_VISUAL);
+
+      const preview = getCategoryPreviewData(category.slug, CATALOG_PRODUCTS);
+      expect(preview.count).toBeGreaterThanOrEqual(3);
+      expect(preview.primaryImage).toBeNull();
+    }
+
+    expect(getCategoryVisual("desconocida")).toBe(DEFAULT_CATEGORY_VISUAL);
+
+    const withImages = getCategoryPreviewData("papeleria-personalizada", CATALOG_PRODUCTS, {
+      "prod-1": [fakePhoto("sec", false), fakePhoto("prim", true)],
+    });
+    expect(withImages.count).toBe(3);
+    expect(withImages.primaryImage?.id).toBe("prim");
   });
 });

@@ -37,8 +37,8 @@
   - *Verificación:* `npm run test` pasa al 100%.
 
 ### Etapa 3: Interfaz de Catálogo, Home y Footer
-* [x] **Tarea 3.1:** Actualizar `components/catalog/CategoryFilter.tsx` para mostrar visualmente únicamente las 6 categorías permanentes (con toggle al hacer clic, buscador, contador y chip removible solo si llega `?ocasion=` por URL), manteniendo un diseño limpio y adaptable a móvil y escritorio.
-- [x] **Tarea 3.2:** Actualizar `app/productos/page.tsx` para inicializar categoría y ocasión desde `?categoria=` y `?ocasion=` (envuelto en `<Suspense>` compatible con Next.js 15), mostrar los productos intercalados por categoría (`getInterleavedCatalogProducts`) con `filterCatalogProducts`, mantener `getAllPublicCollectionImages()` y sincronizar filtros con URL sin recarga completa.
+* [x] **Tarea 3.1:** Extraer `components/catalog/categoryVisuals.ts` (compartido con `CategoriesSection.tsx`) y actualizar `components/catalog/CategoryFilter.tsx` para mostrar visualmente las 6 categorías permanentes como tarjetas llamativas con fotografía real de portada (`imagesGrouped`), contador y estado activo (`grid-cols-2 lg:grid-cols-3`), además de buscador, contador y chip removible si llega `?ocasion=` por URL.
+- [x] **Tarea 3.2:** Actualizar `app/productos/page.tsx` para mostrar por defecto los **12 productos destacados** intercalados (2 por categoría) cuando no hay filtro activo, con botón para expandir a las 26 colecciones y scroll suave hacia resultados al elegir una categoría, manteniendo `?categoria=`, `?ocasion=`, `getAllPublicCollectionImages()` y `<Suspense>`.
 - [x] **Tarea 3.3:** *(Opcional menor)* Mostrar etiquetas derivadas de `occasionSlugs` en `components/catalog/ProductDetailModal.tsx` sin alterar la galería ni el botón de cotización.
   - *Verificación:* El modal sigue mostrando `displayImages` (con `is_primary` primero) y agrega correctamente al `QuoteDrawer`.
 - [x] **Tarea 3.4:** Actualizar `components/home/CategoriesSection.tsx` y `components/layout/Footer.tsx` para enlazar a las 6 categorías permanentes vigentes en `/productos?categoria=<slug>`.

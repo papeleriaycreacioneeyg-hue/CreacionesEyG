@@ -61,9 +61,10 @@ Durante la inspección de contraste previa a esta especificación se confirmaron
 * **Rutas afectadas (`app/`):**
   - `app/productos/page.tsx`: inicialización de filtros por URL (`?categoria=`, `?ocasion=`), filtrado combinado con ocasión y `<Suspense>` si usa `useSearchParams()`.
 * **Componentes (`components/`):**
-  - `components/catalog/CategoryFilter.tsx`: 6 categorías permanentes, franja compacta de ocasiones destacadas + control secundario para el resto de ocasiones.
+  - `components/catalog/categoryVisuals.ts` *(nuevo)*: mapa compartido de iconos, estilos por categoría y selector `getCategoryPreviewImage()` / conteo para reutilizar entre Home y `/productos`.
+  - `components/catalog/CategoryFilter.tsx`: 6 categorías permanentes en tarjetas visuales con fotografía real de Supabase (`grid-cols-2 lg:grid-cols-3`), icono, contador de colecciones, estado activo marcado, buscador y chip removible de ocasión si llega por URL.
   - `components/catalog/ProductDetailModal.tsx` *(opcional menor)*: mostrar chips informativos de las ocasiones del producto derivadas de `occasionSlugs`.
-  - `components/home/CategoriesSection.tsx`: actualizar a las 6 categorías permanentes (`lg:grid-cols-3 xl:grid-cols-6` o `lg:grid-cols-6` adaptable) y sus enlaces `/productos?categoria=<slug>`.
+  - `components/home/CategoriesSection.tsx`: reutiliza `CATEGORY_VISUALS` desde `components/catalog/categoryVisuals.ts` para las 6 categorías permanentes y sus enlaces `/productos?categoria=<slug>`.
   - `components/layout/Footer.tsx`: actualizar los enlaces de la columna *"Categorías"* / *"Servicios"* a las 6 categorías permanentes.
   - `components/admin/AdminDashboard.tsx`: sin cambios funcionales obligatorios (lee categorías dinámicamente desde `CATALOG_PRODUCTS`; opcionalmente usar `shortName` si se desea mejor etiqueta).
 * **Lógica y datos (`lib/`):**

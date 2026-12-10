@@ -1,8 +1,16 @@
 "use client";
 
-import React from "react";
-import { Search, X, Filter } from "lucide-react";
-import { CATALOG_CATEGORIES, OccasionSlug, getOccasionBySlug } from "@/lib/data/catalog";
+import React, { useState } from "react";
+import Image from "next/image";
+import { Search, X, LayoutGrid, ArrowRight, Check } from "lucide-react";
+import {
+  CATALOG_CATEGORIES,
+  CATALOG_PRODUCTS,
+  OccasionSlug,
+  getOccasionBySlug,
+} from "@/lib/data/catalog";
+import type { CollectionImageRecord } from "@/app/actions/admin-images";
+import { getCategoryPreviewData, getCategoryVisual } from "./categoryVisuals";
 
 interface CategoryFilterProps {
   selectedCategory: string | null;
@@ -14,6 +22,8 @@ interface CategoryFilterProps {
   totalFiltered: number;
   totalProducts: number;
   onResetFilters?: () => void;
+  imagesGrouped?: Record<string, CollectionImageRecord[]>;
+  isShowingFeaturedSubset?: boolean;
 }
 
 export function CategoryFilter({
@@ -26,7 +36,10 @@ export function CategoryFilter({
   totalFiltered,
   totalProducts,
   onResetFilters,
+  imagesGrouped,
+  isShowingFeaturedSubset = false,
 }: CategoryFilterProps) {
+  const [failedImageSlugs, setFailedImageSlugs] = useState<Record<string, boolean>>({});
   const isFiltered = Boolean(selectedCategory || selectedOccasion || searchQuery.trim());
   const selectedOccasionMeta = selectedOccasion ? getOccasionBySlug(selectedOccasion) : undefined;
 
@@ -40,11 +53,14 @@ export function CategoryFilter({
     }
   };
 
+  const markImageFailed = (slug: string) => {
+    setFailedImageSlugs((prev) => (prev[slug] ? prev : { ...prev, [slug]: true }));
+  };
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       {/* Search Bar & Active Status */}
       <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-4">
-        {/* Search Input */}
         <div className="relative flex-1 max-w-md">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
           <input
@@ -70,8 +86,8 @@ export function CategoryFilter({
         {/* Counter and Clear Filters Button */}
         <div className="flex flex-wrap items-center justify-between md:justify-end gap-2.5 text-xs sm:text-sm text-muted-foreground">
           <span>
-            Mostrando <strong className="text-plum font-semibold">{totalFiltered}</strong> de{" "}
-            {totalProducts} productos
+            Mostrando <strong className="text-plum font-semibold">{totalFiltered}</strong>
+            {isShowingFeaturedSubset ? " destacados" : ""} de {totalProducts} productos
           </span>
 
           {selectedOccasionMeta && (
@@ -93,35 +109,115 @@ export function CategoryFilter({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold text-primary hover:bg-rose-50 border border-rose-200 transition-colors cursor-pointer"
             >
               <X className="w-3 h-3" />
-              <span>Ver todos</span>
+              <span>Ver destacados</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Permanent 6 Categories Navigation Only */}
-      <div className="space-y-2.5">
-        <div className="flex items-center gap-2 text-xs font-bold text-plum/80 uppercase tracking-wider">
-          <Filter className="w-3.5 h-3.5 text-primary" />
-          <span>Categorías</span>
+      {/* Permanent 6 Categories Visual Cards (Option 1) */}
+      <div className="space-y-3.5">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+          <div className="flex items-center gap-2 text-xs font-bold text-plum uppercase tracking-wider">
+            <LayoutGrid className="w-3.5 h-3.5 text-primary" />
+            <span>Explora por categoría</span>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Elige una categoría para filtrar o revisa los productos destacados abajo.
+          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-5">
           {CATALOG_CATEGORIES.map((cat) => {
             const isSelected = selectedCategory === cat.slug;
+            const visual = getCategoryVisual(cat.slug);
+            const Icon = visual.icon;
+            const { count, primaryImage } = getCategoryPreviewData(
+              cat.slug,
+              CATALOG_PRODUCTS,
+              imagesGrouped
+            );
+            const showPhoto = Boolean(primaryImage && !failedImageSlugs[cat.slug]);
+
             return (
               <button
                 key={cat.id}
                 type="button"
                 onClick={() => onSelectCategory(isSelected ? null : cat.slug)}
                 aria-pressed={isSelected}
-                className={`px-4 py-2 rounded-full text-xs sm:text-sm font-semibold transition-all duration-200 cursor-pointer shadow-2xs ${
+                className={`group relative overflow-hidden rounded-2xl sm:rounded-3xl bg-white text-left border transition-all duration-300 cursor-pointer flex flex-col ${
                   isSelected
-                    ? "bg-primary text-white shadow-sm scale-[1.02]"
-                    : "bg-white text-plum/80 hover:bg-rose-50/80 border border-rose-200/60"
+                    ? "border-primary ring-2 ring-primary/25 shadow-md -translate-y-0.5 bg-rose-50/30"
+                    : "border-rose-100/90 hover:border-primary/40 shadow-2xs hover:shadow-md hover:-translate-y-1"
                 }`}
               >
-                {cat.name}
+                {/* Category Cover Visual */}
+                <div
+                  className={`relative w-full aspect-[16/9] sm:aspect-[16/10] overflow-hidden bg-gradient-to-br ${visual.backdropGradient}`}
+                >
+                  {showPhoto && primaryImage ? (
+                    <>
+                      <Image
+                        src={primaryImage.public_url}
+                        alt={cat.name}
+                        fill
+                        className="object-cover transition-transform duration-500 group-hover:scale-105"
+                        sizes="(max-width: 1024px) 50vw, 33vw"
+                        onError={() => markImageFailed(cat.slug)}
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#4a154b]/20 via-transparent to-transparent pointer-events-none" />
+                    </>
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center">
+                      <div
+                        className={`h-12 w-12 sm:h-14 sm:w-14 rounded-2xl flex items-center justify-center border shadow-2xs transition-transform duration-300 group-hover:scale-110 ${visual.iconWrapperColor}`}
+                      >
+                        <Icon className="h-6 w-6 sm:h-7 sm:w-7 stroke-[1.8]" />
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Top-left Category Icon Badge */}
+                  {showPhoto && (
+                    <span
+                      className={`absolute top-2.5 left-2.5 h-8 w-8 rounded-xl flex items-center justify-center border bg-white/92 backdrop-blur-xs shadow-2xs ${visual.iconWrapperColor}`}
+                      aria-hidden="true"
+                    >
+                      <Icon className="h-4 w-4 stroke-[2]" />
+                    </span>
+                  )}
+
+                  {/* Top-right Collection Count or Active Indicator */}
+                  {isSelected ? (
+                    <span className="absolute top-2.5 right-2.5 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold bg-primary text-white shadow-xs">
+                      <Check className="w-3 h-3 stroke-[2.8]" />
+                      <span>Activa</span>
+                    </span>
+                  ) : (
+                    <span className="absolute top-2.5 right-2.5 px-2.5 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold bg-white/95 text-plum border border-rose-100 shadow-2xs backdrop-blur-xs">
+                      {count} {count === 1 ? "colección" : "colecciones"}
+                    </span>
+                  )}
+                </div>
+
+                {/* Category Name & Description */}
+                <div className="p-3 sm:p-4 flex-1 flex flex-col justify-between gap-2">
+                  <div className="space-y-1">
+                    <span className="block text-sm sm:text-base font-extrabold text-plum group-hover:text-primary transition-colors leading-snug">
+                      {cat.name}
+                    </span>
+                    <p className="text-[11px] sm:text-xs text-muted-foreground leading-relaxed line-clamp-2">
+                      {cat.description}
+                    </p>
+                  </div>
+
+                  <div className="pt-1 flex items-center gap-1 text-[11px] sm:text-xs font-bold text-primary">
+                    <span>{isSelected ? "Mostrando • Quitar filtro" : "Explorar"}</span>
+                    {!isSelected && (
+                      <ArrowRight className="w-3.5 h-3.5 transition-transform duration-200 group-hover:translate-x-1" />
+                    )}
+                  </div>
+                </div>
               </button>
             );
           })}
